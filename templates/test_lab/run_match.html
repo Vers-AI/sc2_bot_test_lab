@@ -659,6 +659,7 @@ initTabs('match-type-tabs');
 
     botSel.addEventListener('change', sync);
     sync();
+    window.addEventListener('pageshow', sync);  // the browser may restore a remembered selection
 })();
 
 // --- Past version commit switcher ---
