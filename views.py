@@ -20,7 +20,10 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
-from . import aiarena_runner, bot_versions, gate, match_queue, prompt_generator, worktrees
+from . import (
+    aiarena_runner, bot_source, bot_versions, gate, match_queue,
+    prompt_generator, worktrees,
+)
 from .models import (
     CustomBot,
     GateRun,
@@ -1950,6 +1953,31 @@ def run_match_page(request):
     first_version_bot = version_test_bots.first()
     recent_commits = recent_commits_by_bot.get(first_version_bot.id, []) if first_version_bot else []
 
+    # Git state of every test bot's source checkout: the branch that is
+    # checked out, its short commit, whether the working tree is dirty,
+    # and the local branches of the repository (used by the "Vs Custom
+    # Bot" tab to show what is about to run).
+    source_state_by_bot: dict[int, dict] = {}
+    for bot in test_subject_bots:
+        if not bot.source_path:
+            continue
+        state = bot_source.get_source_state(bot.source_path)
+        if state is None:
+            continue
+        source_state_by_bot[bot.id] = {
+            'branch': state.branch,
+            'short_sha': state.short_sha,
+            'dirty_files': state.dirty_files,
+            'branches': state.branches,
+        }
+
+    # The test bot that is selected when the page loads is the first one
+    # in the selector — its state is rendered server-side.
+    first_test_bot = test_subject_bots.first()
+    default_source_state = (
+        source_state_by_bot.get(first_test_bot.id) if first_test_bot else None
+    )
+
     # JSON-serializable version for the commit-switcher JS
     commits_by_bot_json = {
         str(bot_id): [
@@ -2019,6 +2047,8 @@ def run_match_page(request):
         'recent_commits': recent_commits,
         'recent_commits_by_bot': recent_commits_by_bot,
         'commits_by_bot_json': commits_by_bot_json,
+        'source_state_by_bot_json': source_state_by_bot,
+        'default_source_state': default_source_state,
         'matches': matches,
         'selected_test_bot': selected_test_bot,
         'replay_tests': ReplayTest.objects.order_by('name'),
@@ -2647,9 +2677,35 @@ def run_custom_match(request):
     opponent_race_override = request.POST.get('opponent_race', '').strip()
     map_name = request.POST.get('map_name', '').strip()
 
+    # Optional source branch: when set, the test bot's source is mounted
+    # from a worktree of that branch instead of its working tree.  The
+    # same machinery the trigger-tests API uses.
+    source_branch = request.POST.get('source_branch', '').strip()
+    source_override = None
+    if source_branch:
+        if not test_bot.source_path:
+            messages.error(
+                request,
+                'The selected test bot has no git repository to take a branch from.',
+            )
+            return redirect('run_match')
+        try:
+            source_override = worktrees.get_or_create_worktree(
+                test_bot.source_path, source_branch,
+            )
+        except ValueError as e:
+            messages.error(request, f'Invalid branch: {e}')
+            return redirect('run_match')
+        except worktrees.WorktreeError as e:
+            messages.error(
+                request, f'Could not prepare branch "{source_branch}": {e}',
+            )
+            return redirect('run_match')
+
     try:
         match_id = start_custom_bot_match(
             custom_bot, test_bot=test_bot,
+            source_override=source_override,
             friendly_build=friendly_build,
             opponent_build=opponent_build,
             friendly_race=friendly_race,
@@ -2658,9 +2714,11 @@ def run_custom_match(request):
         )
         build_label = f' [build: {friendly_build}]' if friendly_build else ''
         opp_build_label = f' [opp build: {opponent_build}]' if opponent_build else ''
+        branch_label = f' [branch: {source_branch}]' if source_branch else ''
         messages.success(
             request,
-            f'Custom match started: {test_bot.name} vs {custom_bot.name}{build_label}{opp_build_label} (match #{match_id})'
+            f'Custom match started: {test_bot.name} vs {custom_bot.name}'
+            f'{build_label}{opp_build_label}{branch_label} (match #{match_id})'
         )
     except Exception as e:
         messages.error(request, f'Failed to start custom match: {e}')

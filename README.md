@@ -201,6 +201,7 @@ On `Run Match > Vs Blizzard AI` you can trigger a test run of the bot vs the Bli
 There are 4 kinds of matches that can be run. the `Run Match` page allows running an individual match
 * Blizzard AI - custom bot vs in-game bot
 * Custom Bot - custom bot vs custom bot
+  The form shows the git state of the selected test bot's source checkout (branch, short commit, clean/dirty). The optional *Source branch* dropdown mounts the bot from a worktree of that branch instead of its working tree.
 * Past Version - custom bot vs itself. can be use a past version or the current version for a true mirror match
 * Replay - custom bot vs in-game bot, but you start from a game state that is pulled from a replay. Will require some edits for a custom bot to make good use of this, since the misleading clock and lack of game state will probably trip up all but the simplest bots.
 

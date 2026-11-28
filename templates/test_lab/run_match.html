@@ -116,16 +116,20 @@ tr:nth-child(even) { background-color: #f2f2f2; }
                 infrastructure (supports any language). Standard/External bots use the single-container runner (Python only).
             </p>
             {% if custom_bots %}
-            <form method="post" action="{% url 'run_custom_match' %}" style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap;">
+            <form method="post" action="{% url 'run_custom_match' %}" style="display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; padding-bottom: 18px;">
                 {% csrf_token %}
                 {% if test_subject_bots %}
-                <div>
+                <div style="position: relative;">
                     <label for="test_bot_id_custom">Test Bot (Player 1):</label><br>
                     <select name="test_bot_id" id="test_bot_id_custom" required>
                         {% for bot in test_subject_bots %}
                         <option value="{{ bot.id }}">{{ bot.name }} ({{ bot.race }})</option>
                         {% endfor %}
                     </select>
+                    <div id="source_state_custom" style="position: absolute; top: 100%; left: 0; margin-top: 3px; font-size: 11px; color: #555; white-space: nowrap;{% if not default_source_state %} display: none;{% endif %}">
+                        <span id="source_state_dot_custom" style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; vertical-align: middle; background-color: {% if default_source_state.dirty_files %}#ffc107{% else %}#28a745{% endif %};"></span>
+                        <span id="source_state_text_custom">{% if default_source_state %}{{ default_source_state.branch }} @ {{ default_source_state.short_sha }} &middot; {% if default_source_state.dirty_files %}dirty ({{ default_source_state.dirty_files }} file{{ default_source_state.dirty_files|pluralize }}){% else %}clean{% endif %}{% endif %}</span>
+                    </div>
                 </div>
                 <div id="friendly_race_custom_wrap" style="display:none;">
                     <label for="friendly_race_custom">Race:</label><br>
@@ -172,6 +176,15 @@ tr:nth-child(even) { background-color: #f2f2f2; }
                         <option value="">Auto</option>
                         {% for map in map_list %}
                         <option value="{{ map }}">{{ map }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div id="source_branch_wrap_custom" style="{% if not default_source_state.branches %}display: none;{% endif %}">
+                    <label for="source_branch_custom">Source branch (optional):</label><br>
+                    <select name="source_branch" id="source_branch_custom">
+                        <option value="">Working tree (current checkout)</option>
+                        {% for branch_name in default_source_state.branches %}
+                        <option value="{{ branch_name }}">{{ branch_name }}{% if branch_name == default_source_state.branch %} (current){% endif %}</option>
                         {% endfor %}
                     </select>
                 </div>
@@ -491,6 +504,7 @@ tr:nth-child(even) { background-color: #f2f2f2; }
 
 {% block extra_js %}
 {{ commits_by_bot_json|json_script:"commits-by-bot" }}
+{{ source_state_by_bot_json|json_script:"source-state-by-bot" }}
 {{ builds_by_bot_json|json_script:"builds-by-bot" }}
 {{ bot_id_to_dir_json|json_script:"bot-id-to-dir" }}
 {{ builds_by_race_by_bot_json|json_script:"builds-by-race-by-bot" }}
@@ -600,6 +614,51 @@ initTabs('match-type-tabs');
         if (oppRaceSel) oppRaceSel.addEventListener('change', syncOpp);
         syncOpp();
     }
+})();
+
+// --- Source visibility (custom match tab) ---
+(function() {
+    var botSel = document.getElementById('test_bot_id_custom');
+    var stateBox = document.getElementById('source_state_custom');
+    var stateDot = document.getElementById('source_state_dot_custom');
+    var stateText = document.getElementById('source_state_text_custom');
+    var branchWrap = document.getElementById('source_branch_wrap_custom');
+    var branchSel = document.getElementById('source_branch_custom');
+    if (!botSel || !stateBox || !branchSel) return;
+    var data = JSON.parse(document.getElementById('source-state-by-bot').textContent);
+
+    function sync() {
+        var info = data[botSel.value] || null;
+        if (!info) {
+            // Not a git repo — show nothing at all.
+            stateBox.style.display = 'none';
+            branchWrap.style.display = 'none';
+            branchSel.innerHTML = '<option value="">Working tree (current checkout)</option>';
+            return;
+        }
+        var dirty = info.dirty_files || 0;
+        stateBox.style.display = '';
+        stateDot.style.backgroundColor = dirty ? '#ffc107' : '#28a745';
+        stateText.textContent = info.branch + ' @ ' + info.short_sha + ' \u00b7 ' +
+            (dirty ? 'dirty (' + dirty + ' file' + (dirty === 1 ? '' : 's') + ')' : 'clean');
+
+        var branches = info.branches || [];
+        branchSel.innerHTML = '';
+        var def = document.createElement('option');
+        def.value = '';
+        def.textContent = 'Working tree (current checkout)';
+        branchSel.appendChild(def);
+        branches.forEach(function(b) {
+            var opt = document.createElement('option');
+            opt.value = b;
+            opt.textContent = b + (b === info.branch ? ' (current)' : '');
+            branchSel.appendChild(opt);
+        });
+        branchWrap.style.display = branches.length ? '' : 'none';
+    }
+
+    botSel.addEventListener('change', sync);
+    sync();
 })();
 
 // --- Past version commit switcher ---

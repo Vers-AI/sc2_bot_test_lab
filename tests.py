@@ -24,7 +24,7 @@ from unittest import mock
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from . import gate, worktrees
+from . import bot_source, gate, worktrees
 from .models import CustomBot, GateRun, Match, TestGroup
 
 BRIDGE_TOKEN = 'test-bridge-token'
@@ -1005,3 +1005,143 @@ class GateApiTests(TestCase):
         self.assertNotIn('verdict', payload)
         self.assertEqual(payload['games_expected'], 4)
         self.assertEqual(payload['games_finished'], 0)
+
+
+# ---------------------------------------------------------------------------
+# Source visibility — the git state of a bot's source checkout
+# ---------------------------------------------------------------------------
+
+class SourceStateTests(SimpleTestCase):
+    """The Run Match page shows the git state of the selected bot's source."""
+
+    def setUp(self):
+        self.base_dir = tempfile.mkdtemp(prefix='source-state-')
+        self.addCleanup(shutil.rmtree, self.base_dir, True)
+
+        self.repo_dir = os.path.join(self.base_dir, 'repo')
+        os.makedirs(self.repo_dir)
+
+        env_patcher = mock.patch.dict(os.environ, {
+            'GIT_AUTHOR_NAME': 'Test',
+            'GIT_AUTHOR_EMAIL': 'test@example.invalid',
+            'GIT_COMMITTER_NAME': 'Test',
+            'GIT_COMMITTER_EMAIL': 'test@example.invalid',
+        })
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+
+        self._git('init', '-q', self.repo_dir)
+        self._write('run.py', '# bot\n')
+        self._git('add', '.')
+        self._git('commit', '-q', '-m', 'init')
+        self._git('checkout', '-q', '-b', 'development')
+        self._git('branch', 'feature/x')
+
+    def _git(self, *args, cwd=None):
+        return subprocess.run(
+            ['git', *args],
+            cwd=cwd or self.repo_dir,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
+    def _write(self, name, content):
+        with open(os.path.join(self.repo_dir, name), 'w') as handle:
+            handle.write(content)
+
+    def test_the_checked_out_branch_and_commit_are_reported(self):
+        state = bot_source.get_source_state(self.repo_dir)
+        self.assertIsNotNone(state)
+        self.assertEqual(state.branch, 'development')
+        expected_sha = self._git(
+            'rev-parse', '--short', 'HEAD',
+        ).stdout.strip()
+        self.assertEqual(state.short_sha, expected_sha)
+
+    def test_the_local_branches_are_listed(self):
+        state = bot_source.get_source_state(self.repo_dir)
+        self.assertIn('development', state.branches)
+        self.assertIn('feature/x', state.branches)
+
+    def test_a_clean_working_tree_is_reported_as_clean(self):
+        state = bot_source.get_source_state(self.repo_dir)
+        self.assertEqual(state.dirty_files, 0)
+        self.assertFalse(state.is_dirty)
+
+    def test_modified_and_untracked_files_make_the_tree_dirty(self):
+        self._write('run.py', '# bot, changed\n')
+        self._write('new_file.py', '# new\n')
+        state = bot_source.get_source_state(self.repo_dir)
+        self.assertEqual(state.dirty_files, 2)
+        self.assertTrue(state.is_dirty)
+
+    def test_a_directory_that_is_not_a_repository_has_no_state(self):
+        plain_dir = os.path.join(self.base_dir, 'plain')
+        os.makedirs(plain_dir)
+        self.assertIsNone(bot_source.get_source_state(plain_dir))
+        self.assertEqual(bot_source.list_local_branches(plain_dir), [])
+
+    def test_a_directory_inside_a_repository_is_not_a_source(self):
+        # The source path has to be the repository root — the worktree
+        # machinery mounts it as the bot's source directory.
+        sub_dir = os.path.join(self.repo_dir, 'bot')
+        os.makedirs(sub_dir)
+        self.assertFalse(bot_source.is_git_repo(sub_dir))
+        self.assertIsNone(bot_source.get_source_state(sub_dir))
+
+
+class RunCustomMatchSourceBranchTests(TestCase):
+    """The optional source branch of the custom-match form."""
+
+    def setUp(self):
+        self.test_bot = CustomBot.objects.create(
+            name='SubjectBot', race='Terran', bot_type='aiarena',
+            is_test_subject=True, source_path='/tmp/some-repo',
+        )
+        self.opponent = CustomBot.objects.create(
+            name='OpponentBot', race='Zerg', bot_type='aiarena',
+        )
+
+    def _post(self, follow=False, **overrides):
+        data = {
+            'custom_bot_id': self.opponent.id,
+            'test_bot_id': self.test_bot.id,
+            'map_name': '',
+        }
+        data.update(overrides)
+        return self.client.post(reverse('run_custom_match'), data, follow=follow)
+
+    def test_a_branch_is_mounted_from_a_worktree(self):
+        with mock.patch(
+            'test_lab.worktrees.get_or_create_worktree',
+            return_value='/tmp/some-repo-worktree',
+        ) as worktree, mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            response = self._post(source_branch='feature/x')
+        self.assertEqual(response.status_code, 302)
+        worktree.assert_called_once_with(self.test_bot.source_path, 'feature/x')
+        self.assertEqual(
+            start.call_args.kwargs['source_override'], '/tmp/some-repo-worktree',
+        )
+
+    def test_without_a_branch_the_working_tree_is_used_as_is(self):
+        with mock.patch(
+            'test_lab.worktrees.get_or_create_worktree',
+        ) as worktree, mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            response = self._post()
+        self.assertEqual(response.status_code, 302)
+        worktree.assert_not_called()
+        self.assertIsNone(start.call_args.kwargs['source_override'])
+
+    def test_an_unknown_branch_stops_the_match(self):
+        with mock.patch(
+            'test_lab.worktrees.get_or_create_worktree',
+            side_effect=ValueError('Branch does-not-exist does not exist'),
+        ), mock.patch('test_lab.views.start_custom_bot_match') as start:
+            response = self._post(source_branch='does-not-exist', follow=True)
+        start.assert_not_called()
+        self.assertIn('Invalid branch', response.content.decode())
