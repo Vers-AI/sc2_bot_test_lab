@@ -202,8 +202,31 @@ There are 4 kinds of matches that can be run. the `Run Match` page allows runnin
 * Blizzard AI - custom bot vs in-game bot
 * Custom Bot - custom bot vs custom bot
   The form shows the git state of the selected test bot's source checkout (branch, short commit, clean/dirty). The optional *Source branch* dropdown mounts the bot from a worktree of that branch instead of its working tree.
+  The optional *Opponent config file* field hands the opponent bot one file of its own for this match — see [Per-match config files](#per-match-config-files).
 * Past Version - custom bot vs itself. can be use a past version or the current version for a true mirror match
 * Replay - custom bot vs in-game bot, but you start from a game state that is pulled from a replay. Will require some edits for a custom bot to make good use of this, since the misleading clock and lack of game state will probably trip up all but the simplest bots.
+
+### Per-match config files
+
+A custom-bot match can carry one config file for the opponent bot. Paste
+the content on the *Run Match > Vs Custom Bot* tab (or send it as
+`opponent_config` to the API) and the lab writes it into that match's own
+run directory and mounts it read-only into the opponent's working
+directory. No bot is assumed: the lab only follows a convention, so any
+bot that reads a file can use it.
+
+| what the bot sees | value |
+|---|---|
+| the file | `match_config`, next to the bot's entry point (`/bots/<bot>/match_config`) |
+| the path | `TEST_LAB_MATCH_CONFIG` in the environment |
+
+The file belongs to the match it was handed to: every match writes its
+own copy into its own run directory, so a scenario never leaks into the
+next match, and the bot's live checkout is never written to.
+
+Content that looks like JSON (it starts with `{` or `[`) has to parse —
+a broken file is refused before the match starts, with the parser's own
+complaint. Anything else is passed through as plain text.
 
 ### 9. Test Suites
 `Config > Test Suites` allows you to bundle different matchups in to a suite that can be run. There is a default **Blizzard AI** suite for running vs 15 variants of the Blizzard AI (3 races * 5 builds). Test Suites can be attached to Tickets to be run automatically
@@ -273,6 +296,16 @@ JSON body:
 | `custom_bot_id` | int | *null* | When set, runs a single match vs this bot instead of the full test suite |
 | `test_suite_id` | int | *null* | Run a specific test suite (falls back to the bot's default suite, then "Blizzard AI") |
 | `branch` | string | `""` | Git branch name — creates a worktree so the bot source is mounted from that branch |
+| `opponent_config` | string | `""` | Content of the opponent bot's per-match config file — see [Per-match config files](#per-match-config-files) |
+
+A scripted gate drives single matches with the same field, so a scenario
+can be different for every game of a series:
+
+```bash
+curl -s -X POST http://localhost:8000/test_lab/api/trigger-tests/ \
+  -H "Content-Type: application/json" \
+  -d '{"test_bot_id": 1, "custom_bot_id": 2, "opponent_config": "{\"spawns\": []}"}'
+```
 
 ### `POST /test_lab/api/trigger-gate/` (lab bridge)
 

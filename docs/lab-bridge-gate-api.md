@@ -74,6 +74,20 @@ v0.1: roster-vs-baseline gate only. Scenario runs (DebugSpawn state
 manifestation, transition-event judging) are a later, additive extension —
 keep the API shape extensible for them.
 
+## Per-match config files
+The mechanism a scenario run would build on is already in place: the
+caller hands the lab the content of the file the opponent bot should play
+(`opponent_config` on trigger-tests), and the lab writes it into that
+match's own run directory and mounts it read-only into the opponent's
+working directory. The bot finds it as `match_config` next to its entry
+point, or through `TEST_LAB_MATCH_CONFIG` in its environment.
+
+Nothing in it is specific to one bot: the file name and the environment
+variable are conventions any bot can adopt, and the file belongs to the
+match it was handed to — every match writes its own copy, so a scenario
+cannot leak into the next match. A file whose content looks like JSON has
+to parse; anything else is passed through as plain text.
+
 ## Auth
 Shared bridge token from lab config, passed as a header by callers (the
 GitHub runner job). No per-bot credentials.
