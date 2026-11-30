@@ -24,6 +24,7 @@ from unittest import mock
 import yaml
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
 from . import aiarena_runner, bot_source, gate, match_config, worktrees
 from .models import CustomBot, GateRun, Match, TestGroup
@@ -1437,6 +1438,125 @@ class ApiTriggerTestsConfigTests(TestCase):
             response = self._post(custom_bot_id=None, opponent_config='{"a": 1}')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(suite.call_args.kwargs['opponent_config'], '{"a": 1}')
+
+
+class StartAiarenaMatchConfigTests(TestCase):
+    """The runner puts the config file into the match's own run directory."""
+
+    def setUp(self):
+        self.base_dir = tempfile.mkdtemp(prefix='aiarena-runs-')
+        self.addCleanup(shutil.rmtree, self.base_dir, True)
+
+        self.runs_dir = os.path.join(self.base_dir, 'runs')
+        self.bots_dir = os.path.join(self.base_dir, 'bots')
+        os.makedirs(self.runs_dir)
+        for bot_dir in ('SubjectBot', 'OpponentBot'):
+            os.makedirs(os.path.join(self.bots_dir, bot_dir))
+
+        for name, value in (
+            ('AIARENA_RUNS_DIR', self.runs_dir),
+            ('AIARENA_BOTS_DIR', self.bots_dir),
+        ):
+            patcher = mock.patch.object(aiarena_runner, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        self.test_bot = CustomBot.objects.create(
+            name='SubjectBot', race='Terran', bot_type='aiarena',
+            is_test_subject=True, bot_directory='SubjectBot',
+        )
+        self.opponent = CustomBot.objects.create(
+            name='OpponentBot', race='Zerg', bot_type='aiarena',
+            bot_directory='OpponentBot',
+        )
+
+    def _match(self):
+        match = Match(
+            test_group_id=-1,
+            start_timestamp=timezone.now(),
+            map_name='TBD',
+            opponent_race='Zerg',
+            opponent_difficulty='',
+            opponent_build='',
+            result='Pending',
+            test_bot=self.test_bot,
+            opponent_bot=self.opponent,
+        )
+        match.save()
+        return match
+
+    def _start(self, match, opponent_config):
+        with mock.patch('test_lab.match_queue.enqueue'):
+            aiarena_runner.start_aiarena_match(
+                match, self.opponent, self.test_bot,
+                opponent_config=opponent_config,
+            )
+        run_dir = aiarena_runner.get_run_dir(match.id)
+        with open(os.path.join(run_dir, 'docker-compose.override.yml')) as handle:
+            override = yaml.safe_load(handle.read())
+        return run_dir, override
+
+    def test_the_config_file_is_written_into_the_match_run_directory(self):
+        match = self._match()
+        run_dir, _ = self._start(match, '{"scenario": "one"}')
+        config_path = os.path.join(run_dir, match_config.CONFIG_FILENAME)
+        self.assertTrue(os.path.isfile(config_path))
+        with open(config_path) as handle:
+            self.assertEqual(handle.read(), '{"scenario": "one"}')
+
+    def test_the_match_mounts_the_file_from_its_own_run_directory(self):
+        match = self._match()
+        run_dir, override = self._start(match, '{"scenario": "one"}')
+        volumes = override['services']['bot_controller2']['volumes']
+        self.assertIn(
+            f'{run_dir}/match_config:/bots/OpponentBot/match_config:ro',
+            volumes,
+        )
+
+    def test_two_matches_get_a_file_of_their_own(self):
+        first = self._match()
+        second = self._match()
+        first_dir, first_override = self._start(first, '{"scenario": "one"}')
+        second_dir, second_override = self._start(second, '{"scenario": "two"}')
+
+        with open(os.path.join(first_dir, match_config.CONFIG_FILENAME)) as handle:
+            self.assertEqual(handle.read(), '{"scenario": "one"}')
+        with open(os.path.join(second_dir, match_config.CONFIG_FILENAME)) as handle:
+            self.assertEqual(handle.read(), '{"scenario": "two"}')
+
+        # Neither match mounts the other's file.
+        first_volumes = first_override['services']['bot_controller2']['volumes']
+        second_volumes = second_override['services']['bot_controller2']['volumes']
+        self.assertNotIn(
+            f'{second_dir}/match_config:/bots/OpponentBot/match_config:ro',
+            first_volumes,
+        )
+        self.assertNotIn(
+            f'{first_dir}/match_config:/bots/OpponentBot/match_config:ro',
+            second_volumes,
+        )
+
+    def test_a_match_without_a_config_file_has_none(self):
+        match = self._match()
+        run_dir, override = self._start(match, '')
+        self.assertFalse(
+            os.path.isfile(os.path.join(run_dir, match_config.CONFIG_FILENAME)),
+        )
+        self.assertNotIn(
+            'match_config',
+            override['services']['bot_controller2']['volumes'],
+        )
+
+    def test_a_broken_config_file_stops_the_match(self):
+        match = self._match()
+        with self.assertRaises(ValueError) as caught:
+            with mock.patch('test_lab.match_queue.enqueue'):
+                aiarena_runner.start_aiarena_match(
+                    match, self.opponent, self.test_bot,
+                    opponent_config='{"scenario": ',
+                )
+        self.assertIn('does not parse', str(caught.exception))
+
 
 
 
