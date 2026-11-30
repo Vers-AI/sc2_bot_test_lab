@@ -21,10 +21,11 @@ import tempfile
 from datetime import timedelta
 from unittest import mock
 
+import yaml
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
-from . import bot_source, gate, worktrees
+from . import aiarena_runner, bot_source, gate, match_config, worktrees
 from .models import CustomBot, GateRun, Match, TestGroup
 
 BRIDGE_TOKEN = 'test-bridge-token'
@@ -1145,3 +1146,158 @@ class RunCustomMatchSourceBranchTests(TestCase):
             response = self._post(source_branch='does-not-exist', follow=True)
         start.assert_not_called()
         self.assertIn('Invalid branch', response.content.decode())
+
+
+# ---------------------------------------------------------------------------
+# Per-match config file — the opponent bot reads a file of its own
+# ---------------------------------------------------------------------------
+
+class MatchConfigValidationTests(SimpleTestCase):
+    """Content that looks like JSON has to parse; anything else is text."""
+
+    def test_valid_json_is_accepted(self):
+        self.assertIsNone(match_config.validate('{"name": "three-stalkers"}'))
+
+    def test_a_json_array_is_accepted(self):
+        self.assertIsNone(match_config.validate('[{"unit_type": "STALKER"}]'))
+
+    def test_broken_json_is_rejected(self):
+        error = match_config.validate('{"name": "three-stalkers",}')
+        self.assertIsNotNone(error)
+        self.assertIn('does not parse', error)
+
+    def test_the_error_says_where_the_json_is_broken(self):
+        error = match_config.validate('{\n  "name": "x"\n  "count": 3\n}')
+        self.assertIn('line 3', error)
+
+    def test_plain_text_is_accepted(self):
+        self.assertIsNone(match_config.validate('engage at 75 seconds, then retreat'))
+
+    def test_empty_content_is_accepted(self):
+        self.assertIsNone(match_config.validate('   \n  '))
+
+    def test_text_that_only_looks_like_json_is_still_json_to_the_lab(self):
+        # A bracketed sentence is JSON-looking, so it is held to the JSON
+        # rule -- the error says exactly what is wrong with it.
+        error = match_config.validate('[TODO] fix this')
+        self.assertIsNotNone(error)
+        self.assertIn('does not parse', error)
+
+
+class MatchConfigFileTests(SimpleTestCase):
+    """The config file belongs to the match it was written for."""
+
+    def setUp(self):
+        self.base_dir = tempfile.mkdtemp(prefix='match-config-')
+        self.addCleanup(shutil.rmtree, self.base_dir, True)
+
+    def test_the_file_is_written_into_the_run_directory(self):
+        path = match_config.write_config_file(self.base_dir, '{"a": 1}')
+        self.assertEqual(os.path.dirname(path), self.base_dir)
+        self.assertTrue(os.path.isfile(path))
+
+    def test_the_content_is_written_verbatim(self):
+        content = '{\n  "a": 1\n}\n'
+        path = match_config.write_config_file(self.base_dir, content)
+        with open(path, encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), content)
+
+    def test_text_content_is_written_verbatim(self):
+        content = 'engage, then retreat\n'
+        path = match_config.write_config_file(self.base_dir, content)
+        with open(path, encoding='utf-8') as handle:
+            self.assertEqual(handle.read(), content)
+
+    def test_two_matches_get_a_file_of_their_own(self):
+        first = os.path.join(self.base_dir, 'run-1')
+        second = os.path.join(self.base_dir, 'run-2')
+        os.makedirs(first)
+        os.makedirs(second)
+        match_config.write_config_file(first, '{"scenario": "one"}')
+        match_config.write_config_file(second, '{"scenario": "two"}')
+        with open(os.path.join(first, match_config.CONFIG_FILENAME)) as handle:
+            self.assertEqual(handle.read(), '{"scenario": "one"}')
+        with open(os.path.join(second, match_config.CONFIG_FILENAME)) as handle:
+            self.assertEqual(handle.read(), '{"scenario": "two"}')
+
+    def test_the_bot_is_told_where_the_file_is(self):
+        self.assertEqual(
+            match_config.container_path('SomeBot'),
+            '/bots/SomeBot/match_config',
+        )
+
+
+class ComposeOverrideConfigTests(SimpleTestCase):
+    """The config file reaches the opponent's container, and only that one."""
+
+    def setUp(self):
+        self.base_dir = tempfile.mkdtemp(prefix='override-')
+        self.addCleanup(shutil.rmtree, self.base_dir, True)
+        self.run_dir = os.path.join(self.base_dir, 'run-1')
+        os.makedirs(self.run_dir)
+
+        self.test_bot = CustomBot(
+            name='SubjectBot', race='Terran', bot_directory='SubjectBot',
+            source_path='', dockerfile='',
+        )
+        self.opponent = CustomBot(
+            name='OpponentBot', race='Zerg', bot_directory='OpponentBot',
+            source_path='', dockerfile='',
+        )
+
+    def _override(self, config_content=None):
+        config_path = None
+        if config_content is not None:
+            config_path = match_config.write_config_file(self.run_dir, config_content)
+        aiarena_runner._write_compose_override(
+            self.run_dir,
+            test_bot=self.test_bot,
+            test_bot_aiarena_name='SubjectBot',
+            bot2_name='OpponentBot',
+            bot2_host_path=None,
+            opponent_bot=self.opponent,
+            opponent_config_path=config_path,
+        )
+        override_path = os.path.join(self.run_dir, 'docker-compose.override.yml')
+        with open(override_path) as handle:
+            content = handle.read()
+        return content, yaml.safe_load(content)
+
+    def test_the_config_file_is_mounted_into_the_opponent_container(self):
+        _, compose = self._override('{"a": 1}')
+        volumes = compose['services']['bot_controller2']['volumes']
+        self.assertIn(
+            f'{self.run_dir}/match_config:/bots/OpponentBot/match_config:ro',
+            volumes,
+        )
+
+    def test_the_opponent_is_told_where_the_file_is(self):
+        _, compose = self._override('{"a": 1}')
+        environment = compose['services']['bot_controller2']['environment']
+        self.assertIn(
+            'TEST_LAB_MATCH_CONFIG=/bots/OpponentBot/match_config', environment,
+        )
+
+    def test_the_file_is_not_mounted_into_the_test_subject(self):
+        _, compose = self._override('{"a": 1}')
+        volumes = compose['services']['bot_controller1']['volumes']
+        self.assertNotIn(
+            f'{self.run_dir}/match_config:/bots/SubjectBot/match_config:ro',
+            volumes,
+        )
+
+    def test_a_match_without_a_config_file_mounts_nothing(self):
+        content, compose = self._override()
+        self.assertNotIn('match_config', content)
+        self.assertNotIn(
+            'TEST_LAB_MATCH_CONFIG',
+            compose['services']['bot_controller2'].get('environment', []),
+        )
+
+    def test_the_opponent_keeps_a_single_environment_block(self):
+        # Two `environment:` keys in one service make docker-compose
+        # reject the whole override file and crash every match.
+        content, compose = self._override('{"a": 1}')
+        self.assertEqual(content.count('    environment:'), 2)
+        self.assertEqual(len(compose['services']['bot_controller2']['environment']), 2)
+

@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING
 
 from django.utils import timezone
 
+from . import match_config
+
 logger = logging.getLogger('test_lab')
 
 if TYPE_CHECKING:
@@ -391,6 +393,7 @@ def _write_compose_override(
     source_override: str | None = None,
     friendly_build: str = '',
     opponent_build: str = '',
+    opponent_config_path: str | None = None,
 ) -> None:
     """Generate docker-compose.override.yml with per-bot volume mounts.
 
@@ -410,6 +413,10 @@ def _write_compose_override(
     *friendly_build* and *opponent_build* specify build config names
     from ``aiarena/configs/``. Config files are overlaid on top of the
     bot directory via additional volume mounts.
+
+    *opponent_config_path* is the host path of the opponent's per-match
+    config file.  It is mounted read-only into the opponent's working
+    directory and the bot is told where it is -- see ``match_config``.
     """
     # Root-owned bytecode written by root-run containers into live-mounted
     # source breaks later worktree prep (rm: Permission denied on .pyc) — the
@@ -441,6 +448,11 @@ def _write_compose_override(
 
     lines.append('  bot_controller2:')
     dockerfile = test_bot.dockerfile
+    # The environment of this service is collected first and written out
+    # once: a second `environment:` key in the same service makes
+    # docker-compose reject the whole file (see 2026-11-20).
+    bot2_env: list[str] = []
+    bot2_volumes: list[str] = []
     if is_past_version:
         assert past_version_cache_path is not None
         if dockerfile:
@@ -449,9 +461,8 @@ def _write_compose_override(
                 '      context: .',
                 f'      dockerfile: {dockerfile}',
             ]
-        lines += ['    volumes:']
-        lines += _past_version_volume_mounts(test_bot, bot2_name, past_version_cache_path)
-        lines += get_patch_volume_mounts(
+        bot2_volumes += _past_version_volume_mounts(test_bot, bot2_name, past_version_cache_path)
+        bot2_volumes += get_patch_volume_mounts(
             test_bot.bot_directory or test_bot.name,
             f'/bots/{bot2_name}',
         )
@@ -463,9 +474,8 @@ def _write_compose_override(
                 '      context: .',
                 f'      dockerfile: {dockerfile}',
             ]
-        lines += ['    volumes:']
-        lines += _test_bot_volume_mounts(test_bot, mirror_aiarena_name, source_override=source_override)
-        lines += get_patch_volume_mounts(
+        bot2_volumes += _test_bot_volume_mounts(test_bot, mirror_aiarena_name, source_override=source_override)
+        bot2_volumes += get_patch_volume_mounts(
             test_bot.bot_directory or test_bot.name,
             f'/bots/{mirror_aiarena_name}',
         )
@@ -496,35 +506,44 @@ def _write_compose_override(
                 # localhost:<port>.  The proxy_fwd image ships a socat
                 # bridge for exactly this case; activate it (OFF by
                 # default in the stock entrypoint).
-                lines += [
-                    '    environment:',
-                    '      - "PROXY_FWD_ENABLE=1"',
-                    '      - "PROXY_FWD_PORT=8080"',
-                    '      - "PYTHONDONTWRITEBYTECODE=1"',
+                bot2_env += [
+                    '"PROXY_FWD_ENABLE=1"',
+                    '"PROXY_FWD_PORT=8080"',
                 ]
-        else:
-            lines += [
-                '    environment:',
-                '      - PYTHONDONTWRITEBYTECODE=1',
-            ]
-        lines.append('    volumes:')
+        bot2_env.append('PYTHONDONTWRITEBYTECODE=1')
         if opponent_bot is not None:
-            lines += _opponent_volume_mounts(opponent_bot, bot2_name)
-            lines += get_patch_volume_mounts(
+            bot2_volumes += _opponent_volume_mounts(opponent_bot, bot2_name)
+            bot2_volumes += get_patch_volume_mounts(
                 opponent_bot.bot_directory or opponent_bot.name,
                 f'/bots/{bot2_name}',
             )
         else:
             assert bot2_host_path is not None
             b2 = bot2_host_path.replace('\\', '/')
-            lines.append(f'      - "{b2}:/bots/{bot2_name}"')
+            bot2_volumes.append(f'      - "{b2}:/bots/{bot2_name}"')
     # Apply opponent build config overlay (for non-mirror, non-past-version)
     if opponent_build and opponent_bot and not is_mirror and not is_past_version:
-        lines += get_build_config_volume_mounts(
+        bot2_volumes += get_build_config_volume_mounts(
             opponent_bot.bot_directory or opponent_bot.name,
             opponent_build,
             f'/bots/{bot2_name}',
         )
+    # The opponent's per-match config file: written into this match's
+    # own run directory and mounted read-only into the bot's working
+    # directory, so it belongs to this match and cannot leak into the
+    # next one.  The bot is told where the file is.
+    if opponent_config_path:
+        config_container_path = match_config.container_path(bot2_name)
+        config_host_path = opponent_config_path.replace('\\', '/')
+        bot2_volumes.append(
+            f'      - "{config_host_path}:{config_container_path}:ro"',
+        )
+        bot2_env.append(f'{match_config.CONFIG_ENV_VAR}={config_container_path}')
+    if bot2_env:
+        lines.append('    environment:')
+        lines += [f'      - {entry}' for entry in bot2_env]
+    lines.append('    volumes:')
+    lines += bot2_volumes
     lines.append('')  # trailing newline
 
     override_path = os.path.join(run_dir, 'docker-compose.override.yml')
@@ -1073,6 +1092,7 @@ def start_aiarena_match(
     opponent_build: str = '',
     friendly_race: str = '',
     opponent_race_override: str = '',
+    opponent_config: str = '',
 ) -> None:
     """Launch an aiarena match in a background thread.
 
@@ -1087,6 +1107,11 @@ def start_aiarena_match(
     (e.g. 'Protoss' to lock a Random-race bot to a specific race).
 
     *opponent_race_override* overrides the opponent's race similarly.
+
+    *opponent_config* is the content of the opponent's per-match config
+    file.  It is written into this match's own run directory and mounted
+    into the opponent's working directory, so it exists for this match
+    only.  Empty means the match carries no config file.
 
     Each match gets its own run directory under ``aiarena/runs/<match_id>/``
     so multiple matches can run concurrently without conflicting.
@@ -1141,6 +1166,16 @@ def start_aiarena_match(
     dockerfiles = (test_bot.dockerfile, opponent_bot.dockerfile if not is_mirror else test_bot.dockerfile)
     run_dir = _create_run_dir(match_id, dockerfiles=dockerfiles)
 
+    # The opponent's per-match config file lives in this match's run
+    # directory: every match writes its own copy, so a config can never
+    # leak into the next match.  The bot's live source is not touched.
+    opponent_config_path = None
+    if opponent_config.strip():
+        config_error = match_config.validate(opponent_config)
+        if config_error:
+            raise ValueError(f'Invalid opponent config file: {config_error}')
+        opponent_config_path = match_config.write_config_file(run_dir, opponent_config)
+
     _write_matches_file(
         run_dir,
         bot1_name=test_bot_dir,
@@ -1166,6 +1201,7 @@ def start_aiarena_match(
         source_override=source_override,
         friendly_build=friendly_build,
         opponent_build=opponent_build,
+        opponent_config_path=opponent_config_path,
     )
 
     log_file_path = os.path.join(run_dir, 'compose_output.log')
