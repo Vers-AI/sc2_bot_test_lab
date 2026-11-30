@@ -75,18 +75,9 @@ manifestation, transition-event judging) are a later, additive extension —
 keep the API shape extensible for them.
 
 ## Per-match config files
-The mechanism a scenario run would build on is already in place: the
-caller hands the lab the content of the file the opponent bot should play
-(`opponent_config` on trigger-tests), and the lab writes it into that
-match's own run directory and mounts it read-only into the opponent's
-working directory. The bot finds it as `match_config` next to its entry
-point, or through `TEST_LAB_MATCH_CONFIG` in its environment.
+The scenario system uses a built-in mechanism. The caller provides the file content via `opponent_config` in the trigger-tests call. The lab writes this to the match run directory and mounts it as read-only in the opponent's working directory. The bot can find the file as `match_config` next to its entry point or via the `TEST_LAB_MATCH_CONFIG` environment variable.
 
-Nothing in it is specific to one bot: the file name and the environment
-variable are conventions any bot can adopt, and the file belongs to the
-match it was handed to — every match writes its own copy, so a scenario
-cannot leak into the next match. A file whose content looks like JSON has
-to parse; anything else is passed through as plain text.
+This is bot-agnostic. The file name and environment variable are conventions any bot can adopt. Every match writes its own copy. This prevents scenarios from leaking between matches. JSON content must parse. Everything else is treated as plain text.
 
 ## Auth
 Shared bridge token from lab config, passed as a header by callers (the
