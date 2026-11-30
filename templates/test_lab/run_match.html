@@ -188,6 +188,14 @@ tr:nth-child(even) { background-color: #f2f2f2; }
                         {% endfor %}
                     </select>
                 </div>
+                <details style="align-self: flex-end;">
+                    <summary style="cursor: pointer; font-size: 13px;">Opponent config file (optional)</summary>
+                    <p style="font-size: 12px; color: #666; margin: 6px 0;">
+                        Written into the opponent bot's working directory for this match only.
+                        JSON is checked before the match starts; other text is passed through as it is.
+                    </p>
+                    <textarea name="opponent_config" id="opponent_config_custom" rows="5" cols="44" style="font-family: monospace; font-size: 12px;"></textarea>
+                </details>
                 <div>
                     <button type="submit" class="utility-btn">Run Custom Match</button>
                 </div>

@@ -21,7 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 
 from . import (
-    aiarena_runner, bot_source, bot_versions, gate, match_queue,
+    aiarena_runner, bot_source, bot_versions, gate, match_config, match_queue,
     prompt_generator, worktrees,
 )
 from .models import (
@@ -772,6 +772,7 @@ def start_custom_bot_match(
     friendly_race: str = '',
     opponent_race_override: str = '',
     map_name: str = '',
+    opponent_config: str = '',
 ) -> int:
     """Launch a single Docker match against a custom bot.
     Returns the match ID.
@@ -789,6 +790,9 @@ def start_custom_bot_match(
 
     ``friendly_race`` overrides the test bot's race (Random → specific).
     ``opponent_race_override`` overrides the opponent's race similarly.
+
+    ``opponent_config`` is the content of the opponent's per-match config
+    file.  It exists for this match only; empty means no config file.
 
     For aiarena-type bots, uses the aiarena local-play-bootstrap infrastructure.
     For python_sc2 / external_python bots, uses the existing single-container approach.
@@ -833,6 +837,7 @@ def start_custom_bot_match(
         opponent_build=opponent_build,
         friendly_race=friendly_race,
         opponent_race_override=opponent_race_override,
+        opponent_config=opponent_config,
     )
     return match_id
 
@@ -2677,6 +2682,15 @@ def run_custom_match(request):
     opponent_race_override = request.POST.get('opponent_race', '').strip()
     map_name = request.POST.get('map_name', '').strip()
 
+    # Optional per-match config file for the opponent bot.  A broken
+    # scenario file is a mistake worth catching here, not a mystery
+    # halfway through a game.
+    opponent_config = request.POST.get('opponent_config', '')
+    config_error = match_config.validate(opponent_config)
+    if config_error:
+        messages.error(request, f'Invalid opponent config file: {config_error}')
+        return redirect('run_match')
+
     # Optional source branch: when set, the test bot's source is mounted
     # from a worktree of that branch instead of its working tree.  The
     # same machinery the trigger-tests API uses.
@@ -2711,14 +2725,16 @@ def run_custom_match(request):
             friendly_race=friendly_race,
             opponent_race_override=opponent_race_override,
             map_name=map_name,
+            opponent_config=opponent_config,
         )
         build_label = f' [build: {friendly_build}]' if friendly_build else ''
         opp_build_label = f' [opp build: {opponent_build}]' if opponent_build else ''
         branch_label = f' [branch: {source_branch}]' if source_branch else ''
+        config_label = ' [config file]' if opponent_config.strip() else ''
         messages.success(
             request,
             f'Custom match started: {test_bot.name} vs {custom_bot.name}'
-            f'{build_label}{opp_build_label}{branch_label} (match #{match_id})'
+            f'{build_label}{opp_build_label}{branch_label}{config_label} (match #{match_id})'
         )
     except Exception as e:
         messages.error(request, f'Failed to start custom match: {e}')

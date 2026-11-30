@@ -1301,3 +1301,68 @@ class ComposeOverrideConfigTests(SimpleTestCase):
         self.assertEqual(content.count('    environment:'), 2)
         self.assertEqual(len(compose['services']['bot_controller2']['environment']), 2)
 
+
+class RunCustomMatchConfigTests(TestCase):
+    """The custom-match form takes an optional per-match config file."""
+
+    def setUp(self):
+        self.test_bot = CustomBot.objects.create(
+            name='SubjectBot', race='Terran', bot_type='aiarena',
+            is_test_subject=True, source_path='/tmp/some-repo',
+        )
+        self.opponent = CustomBot.objects.create(
+            name='OpponentBot', race='Zerg', bot_type='aiarena',
+        )
+
+    def _post(self, follow=False, **overrides):
+        data = {
+            'custom_bot_id': self.opponent.id,
+            'test_bot_id': self.test_bot.id,
+            'map_name': '',
+        }
+        data.update(overrides)
+        return self.client.post(reverse('run_custom_match'), data, follow=follow)
+
+    def test_the_config_file_reaches_the_match(self):
+        with mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            response = self._post(opponent_config='{"spawns": []}')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            start.call_args.kwargs['opponent_config'], '{"spawns": []}',
+        )
+
+    def test_a_match_without_a_config_file_starts_one_without(self):
+        with mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            self._post()
+        self.assertEqual(start.call_args.kwargs['opponent_config'], '')
+
+    def test_broken_json_stops_the_match(self):
+        with mock.patch('test_lab.views.start_custom_bot_match') as start:
+            response = self._post(opponent_config='{"spawns": [', follow=True)
+        start.assert_not_called()
+        self.assertIn('Invalid opponent config file', response.content.decode())
+
+    def test_the_error_says_why_the_json_is_broken(self):
+        with mock.patch('test_lab.views.start_custom_bot_match'):
+            response = self._post(opponent_config='{"spawns": [', follow=True)
+        self.assertIn('does not parse', response.content.decode())
+
+    def test_plain_text_is_accepted_as_a_config_file(self):
+        with mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            response = self._post(opponent_config='engage at 75 seconds')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            start.call_args.kwargs['opponent_config'], 'engage at 75 seconds',
+        )
+
+    def test_the_form_offers_the_config_file(self):
+        response = self.client.get(reverse('run_match'))
+        self.assertContains(response, 'name="opponent_config"')
+
+
