@@ -1366,3 +1366,77 @@ class RunCustomMatchConfigTests(TestCase):
         self.assertContains(response, 'name="opponent_config"')
 
 
+class ApiTriggerTestsConfigTests(TestCase):
+    """The trigger-tests API takes the same per-match config file."""
+
+    def setUp(self):
+        self.test_bot = CustomBot.objects.create(
+            name='SubjectBot', race='Terran', bot_type='aiarena',
+            is_test_subject=True,
+        )
+        self.opponent = CustomBot.objects.create(
+            name='OpponentBot', race='Zerg', bot_type='aiarena',
+        )
+
+    def _post(self, **overrides):
+        payload = {
+            'test_bot_id': self.test_bot.id,
+            'custom_bot_id': self.opponent.id,
+        }
+        payload.update(overrides)
+        return self.client.post(
+            reverse('api_trigger_tests'),
+            data=json.dumps(payload),
+            content_type='application/json',
+        )
+
+    def test_the_config_file_reaches_the_match(self):
+        with mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            response = self._post(opponent_config='{"spawns": []}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            start.call_args.kwargs['opponent_config'], '{"spawns": []}',
+        )
+
+    def test_a_match_without_a_config_file_starts_one_without(self):
+        with mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            self._post()
+        self.assertEqual(start.call_args.kwargs['opponent_config'], '')
+
+    def test_broken_json_is_refused(self):
+        with mock.patch('test_lab.views.start_custom_bot_match') as start:
+            response = self._post(opponent_config='{"spawns": [')
+        start.assert_not_called()
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('does not parse', response.json()['message'])
+
+    def test_a_config_file_that_is_not_a_string_is_refused(self):
+        with mock.patch('test_lab.views.start_custom_bot_match') as start:
+            response = self._post(opponent_config={'spawns': []})
+        start.assert_not_called()
+        self.assertEqual(response.status_code, 400)
+
+    def test_plain_text_is_accepted_as_a_config_file(self):
+        with mock.patch(
+            'test_lab.views.start_custom_bot_match', return_value=7,
+        ) as start:
+            response = self._post(opponent_config='engage at 75 seconds')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            start.call_args.kwargs['opponent_config'], 'engage at 75 seconds',
+        )
+
+    def test_a_suite_run_passes_the_config_to_its_custom_bot_matches(self):
+        with mock.patch(
+            'test_lab.views.start_test_suite', return_value=(3, 1),
+        ) as suite:
+            response = self._post(custom_bot_id=None, opponent_config='{"a": 1}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(suite.call_args.kwargs['opponent_config'], '{"a": 1}')
+
+
+

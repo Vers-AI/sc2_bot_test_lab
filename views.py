@@ -919,6 +919,7 @@ def start_test_suite(
     friendly_build: str = '',
     friendly_race: str = '',
     map_name: str = '',
+    opponent_config: str = '',
 ) -> tuple[int, int]:
     """
     Create a TestGroup and launch Docker match containers based on the
@@ -936,6 +937,10 @@ def start_test_suite(
 
     *test_bot* is the Player-1 bot.
     Custom bot matches run regardless of difficulty.
+
+    *opponent_config* is the content of the opponent bots' per-match
+    config file.  Every custom-bot match of the suite gets its own copy,
+    so it never outlives the match it belongs to.
     """
     compose_file = os.path.join(AIARENA_COMPOSE_PATH, 'docker-compose.vs_computer.yml')
     if not os.path.exists(compose_file):
@@ -1024,6 +1029,7 @@ def start_test_suite(
                     opponent_build=opp_build,
                     friendly_race=friendly_race,
                     map_name=effective_map,
+                    opponent_config=opponent_config,
                 )
                 count += 1
             except Exception:
@@ -1158,6 +1164,9 @@ def api_trigger_tests(request):
       - branch (str): git branch to test against. When set, a git worktree
         is created and the bot source is mounted from the worktree.
         Multiple branches can be tested simultaneously.
+      - opponent_config (str): content of the opponent bot's per-match
+        config file. It exists for that match only. Content that looks
+        like JSON has to parse; anything else is passed through as text.
     """
     import json
     try:
@@ -1172,6 +1181,18 @@ def api_trigger_tests(request):
     friendly_build = body.get('friendly_build', '')
     friendly_race = body.get('friendly_race', '')
     map_name = body.get('map_name', '')
+    opponent_config = body.get('opponent_config') or ''
+    if not isinstance(opponent_config, str):
+        return JsonResponse(
+            {'status': 'error', 'message': 'opponent_config must be a string'},
+            status=400,
+        )
+    config_error = match_config.validate(opponent_config)
+    if config_error:
+        return JsonResponse(
+            {'status': 'error', 'message': f'Invalid opponent config file: {config_error}'},
+            status=400,
+        )
 
     # Resolve test subject bot
     test_bot = None
@@ -1216,6 +1237,7 @@ def api_trigger_tests(request):
                 source_override=source_override,
                 friendly_build=friendly_build,
                 map_name=map_name,
+                opponent_config=opponent_config,
             )
             return JsonResponse({
                 'status': 'ok',
@@ -1258,6 +1280,7 @@ def api_trigger_tests(request):
             friendly_build=friendly_build,
             friendly_race=friendly_race,
             map_name=map_name,
+            opponent_config=opponent_config,
         )
         return JsonResponse({
             'status': 'ok',
