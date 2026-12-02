@@ -5,38 +5,33 @@ recorded, suites exist, and the trigger API works. What remains is the layer
 that turns a match runner into a **CI/CD system for game bots** — the parts
 that judge, report, integrate, and eventually deploy.
 
+---
 
-## Next up — Usability pass + PiGBot onboarding *(week of Oct 5, 2026)*
+## Next up — Usability pass
 
-Decided 2026-10-03. Sequenced after the BOC 11 video ships.
+### Compare view *(✅ done)*
 
-### Compare view (generalize the experiment dashboard)
+Experiments are **test-group pairings**. Pick any two groups as A/B
+(`/test_lab/results/?tab=compare&a=3&b=4`); the view derives survival rate,
+average and median durations, the win/loss duration split, and the fast-loss
+share from the selected groups. Map names stop mattering — the group is the
+unit, so the view works for any experiment rather than one particular series.
 
-The experiment dashboard (commit b94b919) hard-codes the Oct 2026 patch
-experiment: `_condition_of()` maps map names to "A: Pre-patch" /
-"B: Patch 5.0.16". A stranger running their own experiments gets a
-dashboard that cannot chart their matches.
+- [x] Compare view: select any two test groups as A/B
+- [x] Derive all stats from group data (no map-name coupling)
+- [x] Nav: the compare view lives in Results → Compare
+- [x] Group drill-down stat cards stay as-is (already generalized)
 
-The fix: experiments are **test-group pairings**. Pick any two groups as
-A/B (e.g. `/test_lab/compare/?a=3&b=4` or a small picker); the dashboard
-derives survival rate, avg + median durations, the win/loss duration
-split, and fast-loss % from the selected groups. Map names stop mattering;
-the group is the unit.
+### Onboarding a second test subject
 
-- [ ] Compare view: select any two test groups as A/B
-- [ ] Derive all stats from group data (no map-name coupling)
-- [ ] Nav: fold the top-level Experiment tab into Results → Compare
-      (alongside Test Groups and Maps); remove the standalone tab
-- [ ] Group drill-down stat cards stay as-is (already generalized)
-- [ ] README: document how a stranger defines their own experiment
+The lab is meant to work for any bot. A second test subject is the cheapest
+way to keep that honest: whatever works for one bot has to work for another.
+
+- [ ] Register a second test subject and run a suite against it
+- [ ] Walk the paths that assume one bot: the compare view, the gate API,
+      the per-match config file, the past-version runner
+- [ ] README: document how a newcomer defines their own experiment
       (create two groups, open Compare)
-
-### PiGBot as next test subject
-
-- [ ] Onboard PiGBot into the lab alongside the nav restructure so the
-      first new test subject and the usability pass land as one change
-- [ ] PiGBot calibration series (20–30 games): local step-time distribution
-      against the Speed Budget tiers (20ms gate / 10ms performance)
 
 ---
 
@@ -53,32 +48,42 @@ Status legend: ✅ done · 🔧 in progress · 📋 planned · 💡 exploratory
 - [x] Tickets + git worktrees for agent-assisted development
 - [x] Trigger API (`POST /api/trigger-tests/`), including branch → worktree testing
 - [x] Result recording, bot logs, replay capture
+- [x] Per-match config file for the opponent bot (`match_config`)
+- [x] Per-match debug toggle for bots that build a scripted game state
 
-## Phase 1 — Benchmarks & regression verdict *(🔧 next)*
+## Phase 1 — Benchmarks & regression verdict *(🔧 mostly done)*
 
-The core gap: the lab *records* results but doesn't *judge* them. A bot
-regression suite needs a verdict, not a table.
+The core gap used to be that the lab *recorded* results but did not *judge*
+them. A bot regression suite needs a verdict, not a table. The gate API now
+plays the same series on a branch and on a baseline ref and compares the two
+with a fixed noise band, so every project inherits an identical verdict.
 
-- [ ] Regression verdict engine
-      - [ ] Per-suite baseline win-rate (recorded from a reference run)
-      - [ ] Pass bands (configurable: e.g. "≥ baseline − 5pp")
-      - [ ] Verdict per suite run: `PASS` / `FAIL` / `FLAKY`
-      - [ ] Flake policy for nondeterministic games: N-game samples,
+- [x] Regression verdict engine
+      - [x] Baseline series: the same roster, played on the baseline ref
+      - [x] Pass band: a fixed noise band (the branch may win one game more
+            or fewer than the baseline series)
+      - [x] Verdict per gate run: `PASS` / `FAIL`
+      - [x] Crash-rate invalidation: a series that crashes cannot pass
+      - [ ] Flake policy for nondeterministic games: N-game samples and an
             automatic re-run rule for borderline results
-      - [ ] Auto-bisect: on FAIL, replay suite against last-good commit
-            (past-version matches already exist — this is orchestration)
-- [ ] Suite report view
-      - [ ] Aggregate win rates per opponent / difficulty / map
-      - [ ] Before/after comparison across suite runs
-      - [ ] Trends over time
+      - [ ] Auto-bisect: on FAIL, replay the series against the last-good
+            commit (past-version matches already exist — this is orchestration)
+- [x] Suite report view
+      - [x] Aggregate win rates per opponent / difficulty / map
+      - [x] Before/after comparison across runs (Results → Compare)
+      - [ ] Trends over time across many runs of the same suite
 - [ ] Reference-opponent guide (config-only: registering deterministic
       benchmark opponents, recommended N per suite)
 
-## Phase 2 — GitHub-native CI *(📋 planned)*
+## Phase 2 — GitHub-native CI *(🔧 mostly done)*
 
-- [ ] Webhook receiver: verify GitHub signature, parse push/PR events,
-      call the existing trigger API (per-repo, per-branch → test bot mapping)
-- [ ] Report verdict back to GitHub (commit status / check run)
+- [x] GitHub-facing gate endpoint: verify the shared bridge token, take a
+      repo and branch, prepare the worktree (submodules and the repo's own
+      prepare script), play the series
+- [x] Return a structured verdict to the caller, plus the raw numbers, so a
+      caller can apply its own judging without changing the lab
+- [ ] Report the verdict back to GitHub as a commit status or check run
+      (today the caller does the reporting)
 - [ ] Branch protection recipe: merge only when the suite passes
 
 ## Phase 3 — Continuous deployment *(📋 planned)*
