@@ -2,6 +2,9 @@
 .env
 replay_test_files
 aiarena/blizzard_ai_runs
+# Local SQLite databases (the quickstart settings write one next to the repo)
+*.sqlite3
+db.sqlite3
 # Local plugins — tracked except for the discovery __init__.py
 plugins/*.py
 !plugins/__init__.py
